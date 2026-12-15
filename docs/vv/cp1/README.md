@@ -6,7 +6,7 @@
 |---|---|
 | [review-given.md](review-given.md) | ผลที่ทีมเราตรวจ SRS ของทีม T18 ในคาบครั้งที่ 3 |
 | [review-received.md](review-received.md) | ข้อบกพร่องที่ทีม T16 พบใน SRS ของทีมเรา และการแก้ทีละข้อ |
-| SRS ฉบับแก้ | `docs/srs/SRS-T17.docx` และ `.pdf` ฉบับ 1.1 · tag `srs-v1.1` |
+| [SRS ฉบับแก้](https://github.com/itskotcha/wastetrack-se/tree/main/docs/srs) | `docs/srs/SRS-T17.docx` และ `.pdf` ฉบับ 1.1 · tag `srs-v1.1` |
 
 - issue ที่ทีมผู้ตรวจเปิดให้ (ลิงก์): https://github.com/itskotcha/wastetrack-se/issues/1
 - issue ที่ทีมเราเปิดให้ทีมที่เราตรวจ (ลิงก์): [ลิงก์ issue ใน repo ของ T18]
@@ -21,7 +21,7 @@
 | แก้ SRS หัวข้อ 2.2, 3.2 F-03 และ 6 (G-01, G-03, G-04, G-05, G-08, G-11) | กชพร | เสร็จ |
 | แก้ SRS หัวข้อ 3.2 F-05, F-07, F-10, F-11, 4.2 และ 6 (G-02, G-06, G-07, G-09, G-10, G-12) | ดาวประกาย | เสร็จ |
 | รอบ AI ตรวจ SRS ของทีมเอง (review-received หัวข้อ 4) | กชพร, ดาวประกาย | เสร็จ |
-| ออก SRS ฉบับ 1.1 และสร้าง tag | กชพร | รอดำเนินการ |
+| ออก SRS ฉบับ 1.1 และสร้าง tag | กชพร | เสร็จ |
 
 ## 3. สรุปผล
 
