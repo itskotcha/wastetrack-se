@@ -1,0 +1,614 @@
+openapi: 3.1.0
+info:
+  title: WasteTrack API
+  version: "1.0"
+  license:
+    name: ใช้ภายในรายวิชา ENGSE601 และ อบต.แม่คะ
+  summary: API ของระบบติดตามรถขยะ อบต.แม่คะ (ทีม T17)
+  description: |
+    สเปก API คู่กับเอกสารออกแบบ SDD-T17 หัวข้อ 6.2 (ฉบับ 1.0)
+    ระบบใช้ Supabase (ADR-01) จึงมี API สามกลุ่ม
+    - `/auth/v1` เข้าสู่ระบบด้วย Supabase Auth ได้ JWT ที่มีบทบาท
+    - `/rest/v1` REST ที่ PostgREST สร้างจากตาราง สิทธิ์ควบคุมด้วย Row Level Security
+    - `/functions/v1` Edge Functions สำหรับงานที่มีกฎหลายข้อ
+    ทุก operation มี `x-requirements` (รหัสใน SRS ฉบับ 1.2) และ `x-roles`
+    (anon = ประชาชนที่ไม่เข้าสู่ระบบ, worker = พนักงานเก็บขยะ, counter = เจ้าหน้าที่หน้าเคาน์เตอร์, head = หัวหน้าฝ่าย)
+servers:
+  - url: https://{projectRef}.supabase.co
+    variables:
+      projectRef:
+        default: wastetrack
+        description: รหัสโปรเจกต์ Supabase ของระบบ
+security:
+  - apikey: []
+    bearerAuth: []
+tags:
+  - name: auth
+    description: F-01 บัญชีผู้ใช้และสิทธิ์
+  - name: tracking
+    description: F-02 ติดตามรถเก็บขยะ
+  - name: collection
+    description: F-03 ถึง F-05 Geofence ผลการจัดเก็บ และสถานะจุด
+  - name: route
+    description: F-06 แนะนำเส้นทาง
+  - name: dashboard
+    description: F-07 แดชบอร์ดเชิงพื้นที่
+  - name: reports
+    description: F-08 และ F-09 การแจ้งปัญหาขยะ
+  - name: points
+    description: F-10 จัดการจุดถังขยะ
+  - name: tasks
+    description: F-11 มอบหมายงานและรายงานผล
+
+paths:
+  /auth/v1/token:
+    post:
+      tags: [auth]
+      operationId: login
+      summary: เข้าสู่ระบบด้วยชื่อผู้ใช้และรหัสผ่าน
+      x-requirements: [FR-01.01, FR-01.04, FR-01.06]
+      x-roles: [worker, counter, head]
+      security:
+        - apikey: []
+      parameters:
+        - name: grant_type
+          in: query
+          required: true
+          schema: { type: string, const: password }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, description: ชื่อผู้ใช้ในรูปแบบอีเมลที่คณะผู้จัดทำกำหนด }
+                password: { type: string, format: password }
+      responses:
+        "200":
+          description: เข้าสู่ระบบสำเร็จ ได้ JWT ที่มีบทบาทใน app_metadata.role
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Session" }
+        "400":
+          description: ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง แอปแสดงว่าเข้าสู่ระบบไม่สำเร็จโดยไม่บอกว่าผิดช่องใด (FR-01.06)
+
+  /rest/v1/vehicle_current:
+    get:
+      tags: [tracking]
+      operationId: listVehiclePositions
+      summary: ตำแหน่งปัจจุบันของรถที่อยู่ในรอบปฏิบัติงาน
+      description: ใช้โหลดครั้งแรกและเมื่อ Realtime หลุดแล้วต่อใหม่ (ADR-02) ประวัติตำแหน่งไม่เปิดผ่าน path นี้ (DR-05)
+      x-requirements: [FR-01.03, FR-02.02, DR-05, NFR-07]
+      x-roles: [anon, head]
+      security:
+        - apikey: []
+      responses:
+        "200":
+          description: รายการตำแหน่งปัจจุบัน
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/VehiclePosition" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /rest/v1/work_sessions:
+    post:
+      tags: [tracking]
+      operationId: startSession
+      summary: เริ่มโหมดปฏิบัติงาน (เริ่มรอบ)
+      x-requirements: [FR-02.01, DR-03]
+      x-roles: [worker]
+      responses:
+        "201":
+          description: สร้างรอบแล้ว
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkSession" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    patch:
+      tags: [tracking]
+      operationId: endSession
+      summary: ออกจากโหมดปฏิบัติงาน (จบรอบของตนเอง)
+      x-requirements: [FR-02.01, DR-03]
+      x-roles: [worker]
+      parameters:
+        - name: id
+          in: query
+          required: true
+          description: รูปแบบ eq.{uuid} ของ PostgREST
+          schema: { type: string, example: eq.6f1c2d8e-0000-4000-8000-000000000001 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ended_at]
+              properties:
+                ended_at: { type: string, format: date-time }
+      responses:
+        "204": { description: จบรอบแล้ว ระบบลบแถวใน vehicle_current ของรอบนี้ }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /rest/v1/rpc/push_location:
+    post:
+      tags: [tracking]
+      operationId: pushLocation
+      summary: ส่งพิกัดของรถทุก 10 วินาทีระหว่างรอบ
+      description: upsert vehicle_current และเพิ่ม location_history ในคำสั่งเดียว ค่าความถี่อ่านจากตาราง settings
+      x-requirements: [FR-02.01, DR-03, NFR-07]
+      x-roles: [worker]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [session_id, lat, lng]
+              properties:
+                session_id: { type: string, format: uuid }
+                lat: { type: number, minimum: -90, maximum: 90 }
+                lng: { type: number, minimum: -180, maximum: 180 }
+      responses:
+        "204": { description: บันทึกแล้ว }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /rest/v1/collection_points:
+    get:
+      tags: [collection]
+      operationId: listPoints
+      summary: จุดถังขยะที่ยังใช้งานอยู่
+      description: RLS กรองเฉพาะแถวที่ deleted_at เป็น NULL
+      x-requirements: [FR-03.01, FR-03.04, FR-10.04]
+      x-roles: [anon, worker, head]
+      security:
+        - apikey: []
+      parameters:
+        - name: village_id
+          in: query
+          required: false
+          schema: { type: string, example: "in.(1,2,3)" }
+      responses:
+        "200":
+          description: รายการจุด
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/CollectionPoint" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /rest/v1/point_status_today:
+    get:
+      tags: [collection]
+      operationId: listPointStatusToday
+      summary: สถานะของทุกจุดในวันนี้ (view)
+      x-requirements: [FR-05.01, FR-05.02, UI-02]
+      x-roles: [anon, head]
+      security:
+        - apikey: []
+      responses:
+        "200":
+          description: สถานะต่อจุด uncollected = สีเทา collected = สีเขียว not_collected = สีแดง
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/PointStatus" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /functions/v1/confirm-collection:
+    post:
+      tags: [collection]
+      operationId: confirmCollection
+      summary: ยืนยันผลการจัดเก็บของจุด
+      description: ตรวจใน transaction ที่ล็อกแถวจุด (ADR-03) ตามลำดับ จุดถูกลบ → ยืนยันแล้วในรอบนี้ → สาเหตุ → ระยะจากจุด
+      x-requirements: [FR-03.03, FR-03.04, FR-04.01, FR-04.02, FR-04.03, NFR-08]
+      x-roles: [worker]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ConfirmRequest" }
+      responses:
+        "201":
+          description: บันทึกผลแล้ว สถานะจุดเปลี่ยนผ่าน Realtime
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CollectionResult" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409":
+          description: POINT_DELETED หรือ ALREADY_CONFIRMED
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "422":
+          description: REASON_REQUIRED หรือ OUTSIDE_GEOFENCE
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /functions/v1/route-plan:
+    post:
+      tags: [route]
+      operationId: planRoute
+      summary: แนะนำลำดับจุดด้วย Clarke-Wright Savings
+      description: ใช้จุดที่ยังใช้งานของหมู่บ้านที่จัดเก็บในวันนั้นจาก village_schedule (ADR-04)
+      x-requirements: [FR-06.01, FR-06.02, FR-06.03, FR-06.04]
+      x-roles: [worker]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [session_id]
+              properties:
+                session_id: { type: string, format: uuid }
+      responses:
+        "200":
+          description: ลำดับจุดที่แนะนำ
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RoutePlan" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /rest/v1/rpc/dashboard_summary:
+    get:
+      tags: [dashboard]
+      operationId: dashboardSummary
+      summary: ตัวเลขสรุปของวันและจำนวนการแจ้งปัญหาตามสถานะ
+      x-requirements: [FR-07.01, FR-07.02, FR-07.05, FR-10.08]
+      x-roles: [head]
+      parameters:
+        - name: work_date
+          in: query
+          required: false
+          schema: { type: string, format: date }
+      responses:
+        "200":
+          description: สรุปข้อมูล
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DashboardSummary" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /rest/v1/reports:
+    get:
+      tags: [reports]
+      operationId: listReports
+      summary: รายการแจ้งปัญหาพร้อมพิกัด
+      x-requirements: [FR-07.03, FR-08.03, FR-09.02, DR-04]
+      x-roles: [head]
+      responses:
+        "200":
+          description: รายการแจ้งปัญหา
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Report" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [reports]
+      operationId: createReport
+      summary: แจ้งปัญหาขยะ หรือบันทึกแทนประชาชน
+      description: anon เพิ่มได้อย่างเดียวและอ่านกลับไม่ได้ (RLS) · เจ้าหน้าที่หน้าเคาน์เตอร์บันทึกด้วย source = counter
+      x-requirements: [FR-08.01, FR-08.02, FR-08.04, FR-09.01, DR-02]
+      x-roles: [anon, counter]
+      security:
+        - apikey: []
+        - apikey: []
+          bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NewReport" }
+      responses:
+        "201": { description: บันทึกแล้ว แอปแสดงข้อความยืนยัน (FR-08.02) }
+        "400":
+          description: ไม่มีรายละเอียดหรือพิกัด (FR-08.04)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /functions/v1/points:
+    post:
+      tags: [points]
+      operationId: addPoint
+      summary: เพิ่มจุดถังขยะ (รวมถึงเพิ่มจากพิกัดในประวัติการลบ)
+      x-requirements: [FR-10.01, FR-10.03, FR-10.05, FR-10.06, FR-06.04, BRL-04, FR-01.05]
+      x-roles: [head]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NewPoint" }
+      responses:
+        "201":
+          description: เพิ่มจุดและบันทึก point_history แล้ว
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CollectionPoint" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /functions/v1/points/{id}:
+    delete:
+      tags: [points]
+      operationId: deletePoint
+      summary: ลบจุดถังขยะพร้อมเหตุผล
+      description: ตั้ง deleted_at แทนการลบแถว เพื่อคงผลการจัดเก็บเดิม (SDD ภาคผนวก ก Q-01)
+      x-requirements: [FR-10.02, FR-10.07, FR-10.08, BRL-05, FR-01.05]
+      x-roles: [head]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 1 }
+      responses:
+        "204": { description: ลบแล้วและบันทึกประวัติการลบ }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { description: ไม่พบจุด หรือถูกลบไปแล้ว }
+
+  /functions/v1/assign-task:
+    post:
+      tags: [tasks]
+      operationId: assignTask
+      summary: มอบหมายงานแก้ไขจากการแจ้งปัญหา
+      x-requirements: [FR-11.01, FR-11.05, BRL-04, FR-01.05]
+      x-roles: [head]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [report_id, assignee_id]
+              properties:
+                report_id: { type: string, format: uuid }
+                assignee_id: { type: string, format: uuid }
+      responses:
+        "201":
+          description: มอบหมายแล้ว
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Task" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /rest/v1/tasks:
+    get:
+      tags: [tasks]
+      operationId: listMyTasks
+      summary: งานที่มอบหมาย (พนักงานเห็นเฉพาะงานของตน หัวหน้าฝ่ายเห็นทั้งหมด)
+      x-requirements: [FR-11.02, FR-11.04, FR-07.04, DR-04]
+      x-roles: [worker, head]
+      responses:
+        "200":
+          description: รายการงาน
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Task" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /functions/v1/report-task-result:
+    post:
+      tags: [tasks]
+      operationId: reportTaskResult
+      summary: รายงานผลการแก้ไขพร้อมรูป 1–3 รูป
+      description: แอปอัปโหลดรูปไปที่ Storage ก่อน แล้วส่ง path มากับคำขอ ฟังก์ชันตรวจชนิดและขนาดของไฟล์ใน Storage
+      x-requirements: [FR-11.03, FR-11.04, FR-11.05]
+      x-roles: [worker]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [task_id, photo_paths]
+              properties:
+                task_id: { type: string, format: uuid }
+                note: { type: string }
+                photo_paths:
+                  type: array
+                  minItems: 1
+                  maxItems: 3
+                  items: { type: string, description: path ใน bucket task-photos ไฟล์ JPG หรือ PNG ไม่เกิน 5 MB }
+      responses:
+        "200":
+          description: บันทึกผลแล้ว สถานะงานเป็นแก้ไขแล้ว
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Task" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422":
+          description: PHOTO_INVALID จำนวน ชนิด หรือขนาดรูปไม่ตรงเงื่อนไข
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+components:
+  securitySchemes:
+    apikey:
+      type: apiKey
+      in: header
+      name: apikey
+      description: anon key ของโปรเจกต์ (ทุกคำขอต้องมี)
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: JWT จาก /auth/v1/token มีบทบาทใน app_metadata.role
+  responses:
+    Unauthorized:
+      description: ไม่มี apikey หรือ JWT หมดอายุ
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Forbidden:
+      description: บทบาทไม่มีสิทธิ์ (FORBIDDEN_ROLE) หรือ RLS ไม่อนุญาต
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    Error:
+      type: object
+      required: [error, message]
+      properties:
+        error:
+          type: string
+          enum: [POINT_DELETED, ALREADY_CONFIRMED, REASON_REQUIRED, OUTSIDE_GEOFENCE, FORBIDDEN_ROLE, PHOTO_INVALID, VALIDATION_FAILED]
+        message: { type: string, description: ข้อความภาษาไทยสำหรับแสดงผู้ใช้ }
+    Session:
+      type: object
+      properties:
+        access_token: { type: string }
+        expires_in: { type: integer }
+        user:
+          type: object
+          properties:
+            id: { type: string, format: uuid }
+            app_metadata:
+              type: object
+              properties:
+                role: { type: string, enum: [worker, counter, head] }
+    LatLng:
+      type: object
+      required: [lat, lng]
+      properties:
+        lat: { type: number, minimum: -90, maximum: 90 }
+        lng: { type: number, minimum: -180, maximum: 180 }
+    VehiclePosition:
+      allOf:
+        - $ref: "#/components/schemas/LatLng"
+        - type: object
+          properties:
+            session_id: { type: string, format: uuid }
+            updated_at: { type: string, format: date-time }
+    WorkSession:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        worker_id: { type: string, format: uuid }
+        work_date: { type: string, format: date }
+        started_at: { type: string, format: date-time }
+        ended_at: { type: [string, "null"], format: date-time }
+    CollectionPoint:
+      allOf:
+        - $ref: "#/components/schemas/LatLng"
+        - type: object
+          properties:
+            id: { type: string, format: uuid }
+            code: { type: string }
+            village_id: { type: integer }
+    PointStatus:
+      type: object
+      properties:
+        point_id: { type: string, format: uuid }
+        status: { type: string, enum: [uncollected, collected, not_collected] }
+        confirmed_at: { type: [string, "null"], format: date-time }
+    ConfirmRequest:
+      type: object
+      required: [point_id, session_id, outcome, position]
+      properties:
+        point_id: { type: string, format: uuid }
+        session_id: { type: string, format: uuid }
+        outcome: { type: string, enum: [collected, not_collected] }
+        reason: { type: string, description: ต้องมีเมื่อ outcome = not_collected (FR-04.02) }
+        position: { $ref: "#/components/schemas/LatLng" }
+        client_confirmed_at: { type: string, format: date-time, description: เวลาที่กดยืนยันในเครื่อง ใช้เมื่อส่งจาก offline queue }
+    CollectionResult:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        point_id: { type: string, format: uuid }
+        outcome: { type: string, enum: [collected, not_collected] }
+        distance_m: { type: number }
+        confirmed_at: { type: string, format: date-time }
+    RoutePlan:
+      type: object
+      properties:
+        point_ids:
+          type: array
+          items: { type: string, format: uuid }
+        total_distance_m: { type: number }
+        villages:
+          type: array
+          items: { type: integer }
+    DashboardSummary:
+      type: object
+      properties:
+        work_date: { type: string, format: date }
+        collected: { type: integer }
+        not_collected: { type: integer }
+        uncollected: { type: integer }
+        reports_by_status:
+          type: object
+          additionalProperties: { type: integer }
+        by_village:
+          type: array
+          items:
+            type: object
+            properties:
+              village_id: { type: integer }
+              collected: { type: integer }
+              not_collected: { type: integer }
+              uncollected: { type: integer }
+              reports: { type: integer }
+    NewReport:
+      allOf:
+        - $ref: "#/components/schemas/LatLng"
+        - type: object
+          required: [detail, source]
+          properties:
+            detail: { type: string, minLength: 1 }
+            source: { type: string, enum: [citizen, counter] }
+            contact_phone: { type: string, description: ไม่บังคับ ลบเมื่อพ้นระยะเวลาเก็บ (DR-02) }
+            photo_paths:
+              type: array
+              maxItems: 3
+              items: { type: string }
+    Report:
+      allOf:
+        - $ref: "#/components/schemas/NewReport"
+        - type: object
+          properties:
+            id: { type: string, format: uuid }
+            status: { type: string }
+            created_at: { type: string, format: date-time }
+    NewPoint:
+      allOf:
+        - $ref: "#/components/schemas/LatLng"
+        - type: object
+          required: [code, village_id, reason]
+          properties:
+            code: { type: string }
+            village_id: { type: integer }
+            reason: { type: string, minLength: 1 }
+            restored_from_history_id: { type: integer, description: ใช้เมื่อเพิ่มจากพิกัดในประวัติการลบ (FR-10.06) }
+    Task:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        report_id: { type: string, format: uuid }
+        assignee_id: { type: string, format: uuid }
+        status: { type: string, enum: [assigned, resolved] }
+        assigned_at: { type: string, format: date-time }
+        resolved_at: { type: [string, "null"], format: date-time }
+        photo_paths:
+          type: array
+          items: { type: string }
