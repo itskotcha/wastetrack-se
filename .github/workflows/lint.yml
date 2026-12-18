@@ -1,0 +1,35 @@
+# ตรวจทุก pull request ก่อน merge (D09 รายวิชา ENGSE601 · ทีม T17)
+# quality gate: ESLint ไม่มี error และ warning · ตรวจชนิดด้วย TypeScript · unit test ผ่านทั้งหมด
+name: lint
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: ESLint (quality gate)
+        run: npm run lint
+      - name: TypeScript type check
+        run: npm run typecheck
+
+  test:
+    runs-on: ubuntu-latest
+    needs: lint
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Unit test (Vitest)
+        run: npm test
